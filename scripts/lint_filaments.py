@@ -197,12 +197,7 @@ def check_numbers(rep, where, filament):
             rep.warn(
                 f"{where} weights[{i}]",
                 "missing spool_weight",
-                "Spoolman subtracts this from a weighed spool to work out how "
-                "much filament is left, so it only works as a measured number: "
-                "put an empty spool on a kitchen scale and use what it says. A "
-                "guess makes every estimate made from it wrong, and nobody can "
-                "tell afterwards which values were guessed. If you can't weigh "
-                "one, leave this property blank",
+                "Only use a verifiable weight; don't estimate it",
             )
         elif tare >= net:
             rep.warn(
