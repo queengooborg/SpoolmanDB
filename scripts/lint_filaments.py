@@ -191,7 +191,7 @@ def check_numbers(rep, where, filament):
             )
 
     for i, weight in enumerate(filament["weights"]):
-        net = weight["weight"]
+        gross = weight["weight"]
         tare = weight.get("spool_weight")
         if tare is None:
             rep.warn(
@@ -199,12 +199,13 @@ def check_numbers(rep, where, filament):
                 "missing spool_weight",
                 "Only use a verifiable weight; don't estimate it",
             )
-        elif tare >= net:
+
+        if gross % 250 != 0:
             rep.warn(
                 f"{where} weights[{i}]",
-                f"spool_weight {tare} is not less than the filament weight {net}",
-                "weight is the net filament weight and spool_weight the empty "
-                "spool; a store listing's gross weight is neither",
+                "filament weight may be incorrect",
+                f"The filament weight is set to {gross}, which is not a multiple "
+                "of 250; this may be set as a weight including the spool"
             )
 
     combos = (
