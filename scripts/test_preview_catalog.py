@@ -150,12 +150,75 @@ def test_end_to_end():
     assert "Acme - PLA Shiny Red" in text
 
 
+def test_removal():
+    """A PR that removes entries should show them in the output."""
+    base = {
+        "manufacturer": "Acme",
+        "filaments": [
+            filament("{color_name}", [("Black", "1a1a1a")]),
+            filament("Shiny {color_name}", [("Red", "c01f1f")]),
+        ],
+    }
+    head = {
+        "manufacturer": "Acme",
+        "filaments": [
+            filament("{color_name}", [("Black", "1a1a1a")]),
+        ],
+    }
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        (tmp / "base").mkdir()
+        (tmp / "base" / "acme.json").write_text(json.dumps(base))
+        (tmp / "filaments").mkdir()
+        (tmp / "filaments" / "acme.json").write_text(json.dumps(head))
+        out = tmp / "preview.md"
+        sys.argv = ["x", str(tmp / "filaments" / "acme.json"),
+                    "--base-dir", str(tmp / "base"), "--out", str(out)]
+        assert main() == 0
+        text = out.read_text()
+
+    assert "would remove **1 entry**" in text, text
+    assert "Acme - PLA Shiny Red" in text, "removed entry should be listed"
+
+
+def test_removal_only():
+    """A PR with only removals (no additions) should still show a proper message."""
+    base = {
+        "manufacturer": "Acme",
+        "filaments": [
+            filament("Shiny {color_name}", [("Red", "c01f1f")]),
+        ],
+    }
+    head = {
+        "manufacturer": "Acme",
+        "filaments": [],
+    }
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        (tmp / "base").mkdir()
+        (tmp / "base" / "acme.json").write_text(json.dumps(base))
+        (tmp / "filaments").mkdir()
+        (tmp / "filaments" / "acme.json").write_text(json.dumps(head))
+        out = tmp / "preview.md"
+        sys.argv = ["x", str(tmp / "filaments" / "acme.json"),
+                    "--base-dir", str(tmp / "base"), "--out", str(out)]
+        assert main() == 0
+        text = out.read_text()
+
+    assert "doesn't add any new filament entries" in text, text
+    assert "would remove **1 entry**" in text, text
+
+
 def test():
     test_dup_key()
     test_looks_misspelled()
     test_compare_field()
     test_rename_is_not_a_duplicate()
     test_end_to_end()
+    test_removal()
+    test_removal_only()
     print("ok")
 
 

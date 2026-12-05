@@ -177,6 +177,21 @@ def removed_by(files: list[tuple[Path, dict]], base_dir: str | None) -> set:
     return gone
 
 
+def removed_entries(files: list[tuple[Path, dict | None]], base_dir: str | None) -> list[dict]:
+    """The compiled entries the PR removes from the files it touches.
+
+    For deleted files, head is None and all entries from base are considered removed.
+    """
+    gone: dict[str, dict] = {}
+    for path, head in files:
+        base = load(Path(base_dir) / path.name) if base_dir else None
+        head_ids = {e["id"] for e in entries(head)}
+        for e in entries(base):
+            if e["id"] not in head_ids and e["id"] not in gone:
+                gone[e["id"]] = e
+    return list(gone.values())
+
+
 def base_index(base_dir: str | None, removed: set) -> tuple[set, set, dict, dict]:
     """Reads the catalog as it stands on the base branch, minus what the PR drops."""
     ids, unchanged, by_name, buckets = set(), set(), {}, defaultdict(list)
@@ -260,53 +275,99 @@ def describe_spool(entry: dict) -> str:
     return " · ".join(parts)
 
 
-def render(new_entries: list[dict], dupes: list[dict]) -> str:
-    if not new_entries:
+def render(new_entries: list[dict], dupes: list[dict], removed_entries: list[dict]) -> str:
+    if not new_entries and not removed_entries:
         return (
             "## Catalog preview\n\n"
             "This PR doesn't add any new filament entries. It may still be "
             "correcting existing ones, which this comment doesn't cover.\n"
         )
 
-    total = len(new_entries)
-    out = [
-        "## Catalog preview",
-        "",
-        *render_dupes(dupes),
-        f"This PR would add **{total} entr{'y' if total == 1 else 'ies'}** to Spoolman, "
-        "listed below as they will appear to users.",
-        "",
-        "**Please check this against the manufacturer's product catalog.** Every "
-        "combination of weight, diameter and colour is generated automatically, so "
-        "a spool size or diameter that only exists for some colours will show up "
-        "here as products that aren't really sold. If you see any, split the "
-        "filament into separate objects so only real combinations are produced.",
-        "",
-    ]
+    out = ["## Catalog preview", "", *render_dupes(dupes)]
 
+    if new_entries:
+        total = len(new_entries)
+        out.append(
+            f"This PR would add **{total} entr{'y' if total == 1 else 'ies'}** to Spoolman, "
+            "listed below as they will appear to users."
+        )
+        out.append("")
+        out.append(
+            "**Please check this against the manufacturer's product catalog.** Every "
+            "combination of weight, diameter and colour is generated automatically, so "
+            "a spool size or diameter that only exists for some colours will show up "
+            "here as products that aren't really sold. If you see any, split the "
+            "filament into separate objects so only real combinations are produced."
+        )
+        out.append("")
+
+    if removed_entries:
+        if not new_entries:
+            out.append(
+                "This PR doesn't add any new filament entries, but it would remove "
+                "the entries listed below from Spoolman."
+            )
+            out.append("")
+        total = len(removed_entries)
+        out.append(f"This PR would remove **{total} entr{'y' if total == 1 else 'ies'}** from Spoolman:")
+        out.append("")
+
+    # Build bullets and apply budget limit
+    def format_entry(e: dict) -> str:
+        return f"- {e['manufacturer']} - {e['material']} {e['name']} · {describe_spool(e)}"
+
+    # Collect all bullets with their type
+    all_entries = new_entries + removed_entries
+    all_bullets = [(e, True) for e in new_entries] + [(e, False) for e in removed_entries]
+
+    # Sort each group separately
     new_entries.sort(key=lambda e: (e["manufacturer"], e["material"], e["name"]))
-    bullets = [
-        f"- {e['manufacturer']} - {e['material']} {e['name']} · {describe_spool(e)}"
-        for e in new_entries
-    ]
+    removed_entries.sort(key=lambda e: (e["manufacturer"], e["material"], e["name"]))
 
-    # Keep as many entries as fit, and be explicit about any that don't.
     header = "\n".join(out)
     budget = COMMENT_LIMIT - len(header) - 200
+
+    # Process additions first
     kept = []
-    for bullet in bullets:
+    dropped_additions = 0
+    for bullet in [format_entry(e) for e in new_entries]:
         budget -= len(bullet) + 1
         if budget < 0:
-            break
+            dropped_additions += 1
+            continue
+        kept.append(bullet)
+
+    # Then process removals
+    dropped_removals = 0
+    for bullet in [format_entry(e) for e in removed_entries]:
+        budget -= len(bullet) + 1
+        if budget < 0:
+            dropped_removals += 1
+            continue
         kept.append(bullet)
 
     text = header + "\n".join(kept) + "\n"
-    dropped = len(bullets) - len(kept)
-    if dropped:
-        text += (
-            f"\n*Showing {len(kept)} of {len(bullets)} entries. The remaining "
-            f"{dropped} don't fit in a single comment.*\n"
-        )
+
+    # Add truncation notes for each section
+    total_additions = len(new_entries)
+    total_removals = len(removed_entries)
+    kept_additions = len(new_entries) - dropped_additions
+    kept_removals = len(removed_entries) - dropped_removals
+
+    if dropped_additions > 0 or dropped_removals > 0:
+        notes = []
+        if dropped_additions > 0:
+            notes.append(
+                f"*Showing {kept_additions} of {total_additions} additions. The remaining "
+                f"{dropped_additions} don't fit in a single comment.*"
+            )
+        if dropped_removals > 0:
+            notes.append(
+                f"*Showing {kept_removals} of {total_removals} removals. The remaining "
+                f"{dropped_removals} don't fit in a single comment.*"
+            )
+        text += "\n" + "\n".join(notes) + "\n"
+
     return text
 
 
@@ -323,8 +384,11 @@ def main() -> int:
         if path.parent.name != "filaments" or path.suffix != ".json":
             continue
         head = load(path)
-        if head is not None:
-            changed.append((path, head))
+        # Include deleted files (head is None) so we can detect whole-file deletions
+        changed.append((path, head))
+
+    # Compute removed entries before base_index (which uses removed_by)
+    all_removed = removed_entries(changed, args.base_dir)
 
     base_ids, unchanged, by_name, buckets = base_index(
         args.base_dir, removed_by(changed, args.base_dir)
@@ -334,6 +398,9 @@ def main() -> int:
     findings = {}
     seen = set()
     for path, head in changed:
+        if head is None:
+            # Deleted file: all entries are removals, nothing to add
+            continue
         for data_filament in head.get("filaments", []):
             single = {"manufacturer": head["manufacturer"], "filaments": [data_filament]}
             new_entries += [e for e in entries(single) if e["id"] not in base_ids]
@@ -378,8 +445,10 @@ def main() -> int:
             }
 
     dupes = list(findings.values())
-    Path(args.out).write_text(render(new_entries, dupes), encoding="utf-8")
-    print(f"wrote {args.out} ({len(new_entries)} new entries, {len(dupes)} possible duplicates)")
+    Path(args.out).write_text(render(new_entries, dupes, all_removed), encoding="utf-8")
+    print(
+        f"wrote {args.out} ({len(new_entries)} new entries, {len(dupes)} possible duplicates, {len(all_removed)} removed)"
+    )
     return 0
 
 
